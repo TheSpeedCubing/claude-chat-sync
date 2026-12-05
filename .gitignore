@@ -1,0 +1,5 @@
+# Runtime log and backups: they contain chat titles and ids
+sync.log
+replaced/
+deleted/
+*.sync-tmp
