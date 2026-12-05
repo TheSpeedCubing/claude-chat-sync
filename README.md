@@ -1,4 +1,4 @@
-# ClaudeChatSync
+# claude-chat-sync
 
 Keeps the **Code** chat list of the Claude desktop app the same across every account signed in on one Windows PC, including chats that run in **WSL** or over **SSH**.
 
