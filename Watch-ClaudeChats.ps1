@@ -25,11 +25,14 @@ if ($Uninstall) {
 }
 if ($Install) {
   if ($Accounts -and $Accounts -notmatch '^[0-9a-f,/-]+$') { throw 'Bad -Accounts value.' }
+  # The task starts elsewhere, so save full paths; no trailing \ (it would escape the closing quote)
+  $State = [IO.Path]::GetFullPath($State).TrimEnd('\'); $Data = [IO.Path]::GetFullPath($Data).TrimEnd('\')
   New-Item -ItemType Directory -Force $State | Out-Null
-  $dest = Join-Path $State 'Watch-ClaudeChats.ps1'
+  $dest =Join-Path $State 'Watch-ClaudeChats.ps1'
   if ($PSCommandPath -ne $dest) { Copy-Item $PSCommandPath $dest -Force }
   $argLine = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$dest`""
   if ($Accounts) { $argLine += " -Accounts $Accounts" }
+  $argLine += " -Data `"$Data`" -State `"$State`""
   $user = "$env:USERDOMAIN\$env:USERNAME"
   $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argLine
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user

@@ -45,7 +45,7 @@ For another install location, pass `-Data <folder>`.
 powershell -ExecutionPolicy Bypass -File .\Watch-ClaudeChats.ps1 -Install
 ```
 
-This copies the script to `%USERPROFILE%\ClaudeChatSync`, registers a scheduled task `ClaudeChatSync` that starts at logon, and starts it now.
+This copies the script to the `-State` folder (default `%USERPROFILE%\ClaudeChatSync`), registers a scheduled task `ClaudeChatSync` that starts at logon, and starts it now. To keep the log and backups next to a cloned repo instead, run it with `-State .` from the repo folder; they are git-ignored.
 
 Preview what one pass would do, without writing anything:
 
@@ -74,8 +74,8 @@ Nothing to do day to day: use the app and switch accounts as usual.
 | `-DryRun` | Report only, write nothing |
 | `-Accounts` | Comma-separated `account` or `account/org` id prefixes to sync; empty means all. Saved by `-Install` |
 | `-Seconds` | Interval between passes, default 5. Not saved by `-Install` |
-| `-Data` | The app's data folder |
-| `-State` | Where the log and backups go, default `%USERPROFILE%\ClaudeChatSync` |
+| `-Data` | The app's data folder. Saved by `-Install` |
+| `-State` | Where the installed script, log and backups go, default `%USERPROFILE%\ClaudeChatSync`. Saved by `-Install` |
 
 To change `-Accounts`, pause the task, then run `-Install` again with the new value.
 
