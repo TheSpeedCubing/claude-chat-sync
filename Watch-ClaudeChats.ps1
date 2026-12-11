@@ -8,8 +8,10 @@
 #   -Once           one pass, then exit      -DryRun   report only, write nothing
 #   -Install        start at logon           -Uninstall   remove the logon task
 #   -Accounts       "account" or "account/org" id prefixes, comma separated; empty = all on this PC
+#   -TitlePrefix    put this in front of every chat title, e.g. "[local] " (not in the signed-in account)
 param(
   [string]$Accounts = '',
+  [string]$TitlePrefix = '',
   [switch]$Once, [switch]$DryRun, [switch]$Install, [switch]$Uninstall,
   [int]$Seconds = 5,
   [string]$Data = (Join-Path $env:LOCALAPPDATA 'Claude-Data\claude_pzs8sxrjxfjjc'),
@@ -25,6 +27,7 @@ if ($Uninstall) {
 }
 if ($Install) {
   if ($Accounts -and $Accounts -notmatch '^[0-9a-f,/-]+$') { throw 'Bad -Accounts value.' }
+  if ($TitlePrefix -match '["\\]') { throw 'Bad -TitlePrefix value.' }
   # The task starts elsewhere, so save full paths; no trailing \ (it would escape the closing quote)
   $State = [IO.Path]::GetFullPath($State).TrimEnd('\'); $Data = [IO.Path]::GetFullPath($Data).TrimEnd('\')
   New-Item -ItemType Directory -Force $State | Out-Null
@@ -32,6 +35,7 @@ if ($Install) {
   if ($PSCommandPath -ne $dest) { Copy-Item $PSCommandPath $dest -Force }
   $argLine = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$dest`""
   if ($Accounts) { $argLine += " -Accounts $Accounts" }
+  if ($TitlePrefix) { $argLine += " -TitlePrefix `"$TitlePrefix`"" }
   $argLine += " -Data `"$Data`" -State `"$State`""
   $user = "$env:USERDOMAIN\$env:USERNAME"
   $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argLine
@@ -51,7 +55,12 @@ function Write-Log([string]$text) {
   if ($said.ContainsKey($text)) { return }
   $said[$text] = $true
   Write-Host $text
-  if (-not $DryRun) { Add-Content -Path (Join-Path $State 'sync.log') -Value ("{0:s} {1}" -f (Get-Date), $text) -Encoding UTF8 }
+  if ($DryRun) { return }
+  # Another program reading the log can lock it for a moment; a lost line must not stop the sync
+  for ($try = 0; $try -lt 5; $try++) {
+    try { Add-Content -Path (Join-Path $State 'sync.log') -Value ("{0:s} {1}" -f (Get-Date), $text) -Encoding UTF8; return }
+    catch { Start-Sleep -Milliseconds 200 }
+  }
 }
 function Read-Shared([string]$path) {
   # Share everything, so Claude can still replace the file while it is being read
@@ -84,6 +93,35 @@ function Get-DeletedAt($file) {
     $marks[$file.FullName] = $ms
   }
   return $marks[$file.FullName]
+}
+function Test-NeedsPrefix($rec) {
+  return $TitlePrefix -and $rec.Title -is [string] -and $rec.Title -and -not $rec.Title.StartsWith($TitlePrefix.TrimEnd())
+}
+function Get-Out($rec) {
+  # The bytes to write for this entry: its own, with the title prefix added when it lacks one
+  if (-not (Test-NeedsPrefix $rec)) { return , $rec.Bytes }
+  $t = [Text.Encoding]::UTF8.GetString($rec.Bytes)
+  # Find the top-level "title" value: nested objects have "title" keys too
+  $i = 0; $depth = 0; $stops = [char[]]'"{}[]'
+  while (($i = $t.IndexOfAny($stops, $i)) -ge 0) {
+    $c = $t[$i]
+    if ($c -eq '{' -or $c -eq '[') { $depth++; $i++; continue }
+    if ($c -eq '}' -or $c -eq ']') { $depth--; $i++; continue }
+    $start = $i + 1; $end = $start
+    while ($true) {   # closing quote: one not escaped by an odd run of backslashes
+      $end = $t.IndexOf('"', $end); if ($end -lt 0) { return , $rec.Bytes }
+      $k = $end - 1; while ($t[$k] -eq '\') { $k-- }
+      if ((($end - 1 - $k) % 2) -eq 0) { break }; $end++
+    }
+    $i = $end + 1
+    if ($depth -ne 1 -or $t.Substring($start, $end - $start) -ne 'title') { continue }
+    $j = $i; while ([char]::IsWhiteSpace($t[$j])) { $j++ }
+    if ($t[$j] -ne ':') { continue }   # a value, not a key
+    $j++; while ([char]::IsWhiteSpace($t[$j])) { $j++ }
+    if ($t[$j] -ne '"') { break }
+    return , [Text.Encoding]::UTF8.GetBytes($t.Insert($j + 1, $TitlePrefix))
+  }
+  return , $rec.Bytes
 }
 function Invoke-Pass {
   $current = (([Text.Encoding]::UTF8.GetString((Read-Shared (Join-Path $Data 'config.json')))) | ConvertFrom-Json).lastKnownAccountUuid
@@ -125,24 +163,33 @@ function Invoke-Pass {
     $best = $records[$name] | Sort-Object Active -Descending | Select-Object -First 1
     foreach ($f in $folders) {
       $to = Join-Path $f.Path $name
-      if ($to -eq $best.Path) { continue }
       $short = $f.Account.Substring(0, 8) + '/' + (Split-Path $f.Path -Leaf).Substring(0, 8)
       $have = $records[$name] | Where-Object { $_.Path -eq $to }
-      if (-not $have) {
+      if ($have -and ($to -eq $best.Path -or $have.Active -ge $best.Active)) {
+        # Up to date: only add the title prefix, if it is missing
+        if ($f.Account -eq $current -or -not (Test-NeedsPrefix $have)) { continue }   # Claude owns the signed-in account's folders
+        $out = Get-Out $have
+        if ($out.Length -eq $have.Bytes.Length) { Write-Log "error    no title found in $short/$name"; continue }
+        Write-Log "title    $short  $TitlePrefix$($have.Title)"
+        if (-not $DryRun) {
+          $tmp = "$to.sync-tmp"; [IO.File]::WriteAllBytes($tmp, $out)
+          [IO.File]::Replace($tmp, $to, [NullString]::Value)
+        }
+      } elseif (-not $have) {
         if (Test-Path $to) { continue }   # exists but unreadable right now
         Write-Log "add      $short  $($best.Title)"
         if (-not $DryRun) {
-          $tmp = "$to.sync-tmp"; [IO.File]::WriteAllBytes($tmp, $best.Bytes)
+          $tmp = "$to.sync-tmp"; [IO.File]::WriteAllBytes($tmp, (Get-Out $best))
           try { [IO.File]::Move($tmp, $to) } catch { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
         }
-      } elseif ($have.Active -lt $best.Active) {
+      } else {   # older than the best copy
         if ($f.Account -eq $current) { continue }   # Claude owns this folder right now
         if ($best.Lineage -notcontains $have.Cli) { Write-Log "conflict $short  $($best.Title) ($($have.Cli) vs $($best.Cli)); left alone"; continue }
         $moved = $have.Cli -ne $best.Cli   # same conversation file: only details changed, no need to keep the old copy
         if ($moved -or $DryRun) { Write-Log "update   $short  $($best.Title) [$($best.Cli)]" }
         if (-not $DryRun) {
           $keep = Join-Path $State 'replaced'; New-Item -ItemType Directory -Force $keep | Out-Null
-          $tmp = "$to.sync-tmp"; [IO.File]::WriteAllBytes($tmp, $best.Bytes)
+          $tmp = "$to.sync-tmp"; [IO.File]::WriteAllBytes($tmp, (Get-Out $best))
           $bak = Join-Path $keep ("{0:yyyyMMdd-HHmmssfff}-{1}-{2}" -f (Get-Date), $f.Account.Substring(0, 8), $name)
           if ($moved) { [IO.File]::WriteAllBytes($bak, $have.Bytes) }
           [IO.File]::Replace($tmp, $to, [NullString]::Value)

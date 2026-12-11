@@ -24,6 +24,7 @@ Every 5 seconds it:
 1. **Adds** a chat missing from an account's list, using the copy with the latest `lastActivityAt`.
 2. **Updates** an older copy, only in an account that is **not** signed in, and only when the newer copy continues the same conversation (its transcript id history contains the older one). Otherwise it logs a `conflict` and leaves both alone.
 3. **Removes** a chat deleted in one account from the other accounts' lists (again only accounts not signed in). A copy that was used after the deletion is kept.
+4. With `-TitlePrefix`, **adds a prefix** such as `[local] ` to the start of every chat title that lacks it: in the entries it copies, and in existing entries of accounts not signed in. Chats with no title yet are left alone.
 
 Safety:
 
@@ -73,15 +74,16 @@ Nothing to do day to day: use the app and switch accounts as usual.
 | `-Once` | One pass, then exit (pause the task first, or it reports `Already running.`) |
 | `-DryRun` | Report only, write nothing |
 | `-Accounts` | Comma-separated `account` or `account/org` id prefixes to sync; empty means all. Saved by `-Install` |
+| `-TitlePrefix` | Text put in front of every chat title, e.g. `'[local] '`; empty (default) changes no titles. Saved by `-Install` |
 | `-Seconds` | Interval between passes, default 5. Not saved by `-Install` |
 | `-Data` | The app's data folder. Saved by `-Install` |
 | `-State` | Where the installed script, log and backups go, default `%USERPROFILE%\ClaudeChatSync`. Saved by `-Install` |
 
-To change `-Accounts`, pause the task, then run `-Install` again with the new value.
+To change `-Accounts` or `-TitlePrefix`, pause the task, then run `-Install` again with the new value.
 
 ### Log
 
-`sync.log` lines are `add`, `update`, `delete`, `kept` (used after deletion, so not removed), `conflict` (conversations diverged, left alone) and `error`.
+`sync.log` lines are `add`, `update`, `title` (prefix added), `delete`, `kept` (used after deletion, so not removed), `conflict` (conversations diverged, left alone) and `error`.
 
 ## Backups
 
@@ -100,7 +102,9 @@ To restore a removed chat: quit the app, pause the task, copy the backup into an
 - One PC only; nothing is synced between computers.
 - Chats started with the `claude` CLI, in WSL or elsewhere, are not in the app's list and are not added to it.
 - Two copies of a chat that diverged are not merged.
-- Updates and removals reach the signed-in account only after you switch away from it.
+- Updates, removals and title prefixes reach the signed-in account only after you switch away from it.
+- The app may write a chat's title back without the prefix when you use it. The prefix comes back in the other accounts on the next pass, and in that account after you switch away.
+- After a new account's first sign-in, the app may show an empty list even though the entries were added a few seconds later. Restart the app or switch accounts to see them.
 
 ## License
 
